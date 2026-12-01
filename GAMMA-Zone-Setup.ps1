@@ -182,7 +182,11 @@ function Install-LatestPatch([string]$GameDir) {
     Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath (Join-Path $GameDir 'VERSION') -Value $remoteVersion -Encoding ASCII
 
-    foreach ($name in @('Update-GAMMA-Zone.ps1', 'Update-GAMMA-Zone.cmd', 'GAMMA-Zone-Setup.ps1', 'GAMMA-Zone-Setup.cmd')) {
+    foreach ($name in @(
+            'Update-GAMMA-Zone.ps1', 'Update-GAMMA-Zone.cmd',
+            'GAMMA-Zone-Setup.ps1', 'GAMMA-Zone-Setup.cmd',
+            'GAMMA-Zone-Launcher.ps1', 'GAMMA-Zone-Launcher.cmd'
+        )) {
         $url = "$GitHubRaw/$name"
         $out = Join-Path $GameDir $name
         try {
@@ -195,9 +199,28 @@ function Install-LatestPatch([string]$GameDir) {
             }
         }
     }
-    $exeSrc = Join-Path $PSScriptRoot 'GAMMA-Zone-Setup.exe'
-    if (Test-Path -LiteralPath $exeSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $GameDir 'GAMMA-Zone-Setup.exe') -Force
+    foreach ($exe in @('GAMMA-Zone-Setup.exe', 'GAMMA-Zone-Launcher.exe')) {
+        $exeSrc = Join-Path $PSScriptRoot $exe
+        if (Test-Path -LiteralPath $exeSrc -PathType Leaf) {
+            Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $GameDir $exe) -Force
+        }
+    }
+    $launcher = Join-Path $GameDir 'GAMMA-Zone-Launcher.exe'
+    if (-not (Test-Path -LiteralPath $launcher)) { $launcher = Join-Path $GameDir 'GAMMA-Zone-Launcher.cmd' }
+    if (Test-Path -LiteralPath $launcher) {
+        try {
+            $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+            $link = Join-Path $desktop 'GAMMA Zone.lnk'
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut($link)
+            $shortcut.TargetPath = $launcher
+            $shortcut.WorkingDirectory = $GameDir
+            $icon = Join-Path $GameDir 'Anomaly\bin\AnomalyDX11.exe'
+            if (Test-Path -LiteralPath $icon) { $shortcut.IconLocation = "$icon,0" }
+            $shortcut.Description = 'S.T.A.L.K.E.R. GAMMA Zone'
+            $shortcut.Save()
+        }
+        catch { }
     }
     Update-Ui -Percent 98 -Status "Патч $remoteVersion" -Log "Установлен патч $remoteVersion"
 }
@@ -466,7 +489,11 @@ function Show-GammaZoneGui {
                 $msg = if ($result.UpdatedOnly) { 'Патч установлен.' } else { 'Установка завершена.' }
                 [System.Windows.Forms.MessageBox]::Show("$msg`n$($result.Path)\Play-GAMMA-Zone.cmd", 'GAMMA Zone', 'OK', 'Information') | Out-Null
                 if ($chkLaunch.Checked) {
-                    Start-Process -FilePath (Join-Path $result.Path 'Play-GAMMA-Zone.cmd')
+                    $launch = Join-Path $result.Path 'GAMMA-Zone-Launcher.exe'
+                    if (-not (Test-Path -LiteralPath $launch)) {
+                        $launch = Join-Path $result.Path 'Play-GAMMA-Zone.cmd'
+                    }
+                    Start-Process -FilePath $launch -WorkingDirectory $result.Path
                 }
             }
             catch {

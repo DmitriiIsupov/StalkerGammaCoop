@@ -20,15 +20,15 @@
 
 Если полный zip уже лежит в `Downloads`, повторно он не качается.
 
-Игру запускайте через `Play-GAMMA-Zone.cmd` или ярлык **GAMMA Zone**.
+Игру запускайте через **лаунчер** [GAMMA-Zone-Launcher.exe](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Launcher.exe) или ярлык **GAMMA Zone** на рабочем столе. Он сам проверит патч на GitHub и затем откроет игру через `Play-GAMMA-Zone.cmd`.
 
-Если `.exe` не открывается, запустите [GAMMA-Zone-Setup.cmd](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.cmd) — откроется то же окно. Консольный режим: `GAMMA-Zone-Setup.cmd /console`.
+Если `.exe` установщика не открывается, запустите [GAMMA-Zone-Setup.cmd](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.cmd). Консольный режим: `GAMMA-Zone-Setup.cmd /console`.
 
 ## Обновление
 
-Снова запустите `GAMMA-Zone-Setup.exe` и укажите ту же папку — качается только патч. Кнопка сменится на **Обновить**.
+Обычный путь: открыть лаунчер и нажать **Играть** — патч ставится сам, если на GitHub номер в `VERSION` новее.
 
-Либо в папке игры запустите `Update-GAMMA-Zone.cmd`.
+Можно также снова запустить `GAMMA-Zone-Setup.exe` (кнопка **Обновить**) или `Update-GAMMA-Zone.cmd` в папке игры.
 
 Если автоматика не сработала, скачайте [GAMMA-Zone-Update.zip](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Update.zip) и распакуйте в папку игры с заменой файлов.
 
