@@ -2,7 +2,9 @@
 param(
     [string]$Destination,
     [string]$DiskUrl,
-    [switch]$Console
+    [switch]$Console,
+    [switch]$Headless,
+    [switch]$RemoveArchives
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +19,16 @@ $GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
 $GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
 $RequiredGameBytes = [long]96636764160
 
+function Format-Eta([double]$Seconds) {
+    if ($Seconds -lt 0 -or $Seconds -gt 86400 * 7) { return 'считаю время...' }
+    $Seconds = [math]::Max(0, $Seconds)
+    if ($Seconds -lt 90) { return ('{0:N0} сек' -f $Seconds) }
+    if ($Seconds -lt 3600) { return ('{0:N0} мин' -f ($Seconds / 60)) }
+    $h = [math]::Floor($Seconds / 3600)
+    $m = [math]::Floor(($Seconds % 3600) / 60)
+    return "${h} ч ${m} мин"
+}
+
 function Update-Ui {
     param(
         [int]$Percent = -1,
@@ -25,6 +37,15 @@ function Update-Ui {
         [ValidateSet('Blocks', 'Marquee')]
         [string]$BarStyle = 'Blocks'
     )
+    if ($global:GammaSync) {
+        if ($Percent -ge 0) { $global:GammaSync.Percent = $Percent }
+        if ($Status) { $global:GammaSync.Status = $Status }
+        $global:GammaSync.BarStyle = $BarStyle
+        if ($Log) {
+            [void]$global:GammaSync.Logs.Add((Get-Date -Format 'HH:mm:ss') + '  ' + $Log)
+        }
+        return
+    }
     if (-not $script:Ui) {
         if ($Status) { Write-Host $Status }
         if ($Log) { Write-Host $Log }
@@ -135,6 +156,9 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
     $gb = [math]::Round($ExpectedSize / 1GB, 1)
     Update-Ui -Percent 1 -Status "Загрузка $FullZipName ($gb ГБ)" -Log 'Можно закрыть установщик и запустить снова — загрузка продолжится.'
     $attempt = 0
+    $speedStart = Get-Date
+    $speedStartBytes = 0L
+    if (Test-Path -LiteralPath $OutFile -PathType Leaf) { $speedStartBytes = (Get-Item -LiteralPath $OutFile).Length }
     while ($true) {
         $attempt++
         $have = 0L
@@ -142,6 +166,7 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
         if ($have -eq $ExpectedSize) { return }
         if ($attempt -gt 30) { throw 'Не удалось докачать полный архив. Запустите установщик ещё раз.' }
 
+        Update-Ui -Status 'Получаю ссылку Яндекс Диска...' -Log 'Окно может подождать пару секунд — это нормально.'
         $href = Get-YandexDownloadHref $DiskPath
         $argList = @(
             '-L', '--fail', '--http1.1', '-C', '-',
@@ -152,10 +177,20 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
         )
         $proc = Start-Process -FilePath $curl.Source -ArgumentList $argList -PassThru -WindowStyle Hidden
         while (-not $proc.HasExited) {
-            Start-Sleep -Milliseconds 400
+            Start-Sleep -Milliseconds 500
             if (Test-Path -LiteralPath $OutFile -PathType Leaf) { $have = (Get-Item -LiteralPath $OutFile).Length }
             $pct = 1 + [int](($have / $ExpectedSize) * 34)
-            $status = "Загрузка {0:N1} из {1:N1} ГБ" -f ($have / 1GB), ($ExpectedSize / 1GB)
+            $elapsed = ((Get-Date) - $speedStart).TotalSeconds
+            $gained = [double]($have - $speedStartBytes)
+            $etaPart = 'считаю время...'
+            $speedPart = ''
+            if ($elapsed -ge 4 -and $gained -gt 1MB) {
+                $bps = $gained / $elapsed
+                $speedPart = '  {0:N1} МБ/с' -f ($bps / 1MB)
+                $remain = [double]($ExpectedSize - $have)
+                if ($bps -gt 0) { $etaPart = 'осталось ~' + (Format-Eta ($remain / $bps)) }
+            }
+            $status = "Загрузка {0:N1} из {1:N1} ГБ{2}  {3}" -f ($have / 1GB), ($ExpectedSize / 1GB), $speedPart, $etaPart
             Update-Ui -Percent $pct -Status $status
         }
         if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -eq $ExpectedSize) {
@@ -446,14 +481,14 @@ function Show-GammaZoneGui {
     $lblStatus = New-Object System.Windows.Forms.Label
     $lblStatus.Text = 'Вставьте ссылку на Диск, укажите папку и нажмите «Установить»'
     $lblStatus.Location = New-Object System.Drawing.Point(24, 310)
-    $lblStatus.Size = New-Object System.Drawing.Size(580, 20)
+    $lblStatus.Size = New-Object System.Drawing.Size(580, 36)
 
     $log = New-Object System.Windows.Forms.TextBox
     $log.Multiline = $true
     $log.ReadOnly = $true
     $log.ScrollBars = 'Vertical'
-    $log.Location = New-Object System.Drawing.Point(24, 336)
-    $log.Size = New-Object System.Drawing.Size(580, 150)
+    $log.Location = New-Object System.Drawing.Point(24, 350)
+    $log.Size = New-Object System.Drawing.Size(580, 136)
     $log.BackColor = [System.Drawing.Color]::FromArgb(14, 14, 12)
     $log.ForeColor = [System.Drawing.Color]::FromArgb(196, 210, 164)
     $log.BorderStyle = 'FixedSingle'
@@ -535,37 +570,130 @@ function Show-GammaZoneGui {
             }
         })
     $btnClose.Add_Click({ $form.Close() })
-    $btnInstall.Add_Click({
+
+    $progressTimer = New-Object System.Windows.Forms.Timer
+    $progressTimer.Interval = 400
+    $script:InstallSync = $null
+    $script:InstallHandle = $null
+    $script:InstallPS = $null
+    $script:WantLaunch = $false
+
+    $progressTimer.Add_Tick({
+            $s = $script:InstallSync
+            if (-not $s) { return }
             try {
-                $btnInstall.Enabled = $false
-                $btnBrowse.Enabled = $false
-                $txtPath.Enabled = $false
-                $txtDisk.Enabled = $false
-                $result = Invoke-GammaZoneInstall -Destination $txtPath.Text -RemoveArchives $chkClean.Checked -DiskUrl $txtDisk.Text
-                $msg = if ($result.UpdatedOnly) { 'Патч установлен.' } else { 'Установка завершена.' }
-                [System.Windows.Forms.MessageBox]::Show("$msg`n$($result.Path)\Play-GAMMA-Zone.cmd", 'GAMMA Zone', 'OK', 'Information') | Out-Null
-                if ($chkLaunch.Checked) {
-                    $launch = Join-Path $result.Path 'GAMMA-Zone-Launcher.exe'
-                    if (-not (Test-Path -LiteralPath $launch)) {
-                        $launch = Join-Path $result.Path 'Play-GAMMA-Zone.cmd'
-                    }
-                    Start-Process -FilePath $launch -WorkingDirectory $result.Path
+                if ($s.BarStyle -eq 'Marquee') {
+                    $bar.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
+                }
+                else {
+                    $bar.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
+                    $bar.Value = [Math]::Min(100, [Math]::Max(0, [int]$s.Percent))
+                }
+                if ($s.Status) { $lblStatus.Text = $s.Status }
+                while ($s.Logs.Count -gt 0) {
+                    $line = $s.Logs[0]
+                    $s.Logs.RemoveAt(0)
+                    $log.AppendText($line + [Environment]::NewLine)
+                    $log.SelectionStart = $log.Text.Length
+                    $log.ScrollToCaret()
                 }
             }
-            catch {
-                Update-Ui -BarStyle Blocks -Status 'Ошибка' -Log $_.Exception.Message
-                [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'GAMMA Zone', 'OK', 'Error') | Out-Null
+            catch { }
+            if (-not $s.Done) { return }
+            $progressTimer.Stop()
+            $btnInstall.Enabled = $true
+            $btnBrowse.Enabled = $true
+            $txtPath.Enabled = $true
+            Refresh-PathInfo
+            if ($s.Error) {
+                $lblStatus.Text = 'Ошибка'
+                $log.AppendText((Get-Date -Format 'HH:mm:ss') + '  ' + $s.Error + [Environment]::NewLine)
+                [System.Windows.Forms.MessageBox]::Show($s.Error, 'GAMMA Zone', 'OK', 'Error') | Out-Null
             }
-            finally {
-                $btnInstall.Enabled = $true
-                $btnBrowse.Enabled = $true
-                $txtPath.Enabled = $true
-                Refresh-PathInfo
+            elseif ($s.Result) {
+                $msg = if ($s.Result.UpdatedOnly) { 'Патч установлен.' } else { 'Установка завершена.' }
+                [System.Windows.Forms.MessageBox]::Show("$msg`n$($s.Result.Path)\Play-GAMMA-Zone.cmd", 'GAMMA Zone', 'OK', 'Information') | Out-Null
+                if ($script:WantLaunch) {
+                    $launch = Join-Path $s.Result.Path 'GAMMA-Zone-Launcher.exe'
+                    if (-not (Test-Path -LiteralPath $launch)) {
+                        $launch = Join-Path $s.Result.Path 'Play-GAMMA-Zone.cmd'
+                    }
+                    Start-Process -FilePath $launch -WorkingDirectory $s.Result.Path
+                }
             }
+            $script:InstallSync = $null
+        })
+
+    $btnInstall.Add_Click({
+            if ($script:InstallSync) { return }
+            $btnInstall.Enabled = $false
+            $btnBrowse.Enabled = $false
+            $txtPath.Enabled = $false
+            $txtDisk.Enabled = $false
+            $script:WantLaunch = $chkLaunch.Checked
+            $logs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+            $sync = [hashtable]::Synchronized(@{
+                    Percent  = 1
+                    Status   = 'Подключаюсь к Яндекс Диску...'
+                    BarStyle = 'Marquee'
+                    Logs     = $logs
+                    Done     = $false
+                    Error    = $null
+                    Result   = $null
+                })
+            $script:InstallSync = $sync
+            [void]$logs.Add((Get-Date -Format 'HH:mm:ss') + '  Установка запущена в фоне, окно не должно зависать.')
+            $progressTimer.Start()
+
+            $rs = [runspacefactory]::CreateRunspace()
+            $rs.Open()
+            $rs.SessionStateProxy.SetVariable('GammaSync', $sync)
+            $worker = [PowerShell]::Create()
+            $worker.Runspace = $rs
+            $scriptFile = $PSCommandPath
+            $dest = $txtPath.Text
+            $url = $txtDisk.Text
+            $clean = [bool]$chkClean.Checked
+            [void]$worker.AddScript({
+                    param($scriptFile, $dest, $url, $clean)
+                    $global:GammaSync = $GammaSync
+                    $ErrorActionPreference = 'Stop'
+                    try {
+                        if ($clean) {
+                            & $scriptFile -Headless -Destination $dest -DiskUrl $url -RemoveArchives
+                        }
+                        else {
+                            & $scriptFile -Headless -Destination $dest -DiskUrl $url
+                        }
+                    }
+                    catch {
+                        $GammaSync.Error = $_.Exception.Message
+                    }
+                    finally {
+                        $GammaSync.Done = $true
+                    }
+                }).AddArgument($scriptFile).AddArgument($dest).AddArgument($url).AddArgument($clean)
+            $script:InstallPS = $worker
+            $script:InstallHandle = $worker.BeginInvoke()
         })
 
     $form.Add_Shown({ Refresh-PathInfo })
     [void]$form.ShowDialog()
+}
+
+if ($Headless) {
+    try {
+        $result = Invoke-GammaZoneInstall -Destination $Destination -RemoveArchives $RemoveArchives.IsPresent -DiskUrl $DiskUrl
+        if ($global:GammaSync) { $global:GammaSync.Result = $result }
+    }
+    catch {
+        if ($global:GammaSync) { $global:GammaSync.Error = $_.Exception.Message }
+        throw
+    }
+    finally {
+        if ($global:GammaSync) { $global:GammaSync.Done = $true }
+    }
+    return
 }
 
 if (-not $Console) {
