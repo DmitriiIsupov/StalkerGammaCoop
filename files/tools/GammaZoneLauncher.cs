@@ -54,6 +54,19 @@ internal static class Program
         };
         foreach (string path in candidates)
         {
+            string pending = path + ".new";
+            if (File.Exists(pending))
+            {
+                try
+                {
+                    File.Copy(pending, path, true);
+                    File.Delete(pending);
+                }
+                catch
+                {
+                    return pending;
+                }
+            }
             if (File.Exists(path)) return path;
         }
         return null;

@@ -73,6 +73,37 @@ function Get-RemoteVersion {
     throw $last.Exception
 }
 
+function Test-SamePath([string]$Left, [string]$Right) {
+    if ([string]::IsNullOrWhiteSpace($Left) -or [string]::IsNullOrWhiteSpace($Right)) { return $false }
+    try {
+        return ([IO.Path]::GetFullPath($Left).TrimEnd('\', '/') -eq [IO.Path]::GetFullPath($Right).TrimEnd('\', '/'))
+    }
+    catch {
+        return $false
+    }
+}
+
+function Get-ReplaceablePath([string]$Dest) {
+    if ($PSCommandPath -and (Test-SamePath $Dest $PSCommandPath)) {
+        return "$Dest.new"
+    }
+    return $Dest
+}
+
+function Copy-Unlocked([string]$Src, [string]$Dest) {
+    if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) { return }
+    if (Test-SamePath $Src $Dest) { return }
+    $target = Get-ReplaceablePath $Dest
+    try {
+        Copy-Item -LiteralPath $Src -Destination $target -Force
+    }
+    catch {
+        if (-not (Test-SamePath $target "$Dest.new")) {
+            Copy-Item -LiteralPath $Src -Destination "$Dest.new" -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Install-ZonePatch([string]$GameDir) {
     $tempZip = Join-Path $env:TEMP 'GAMMA-Zone-Update.zip'
     $zipUrl = "$GitHubZip" + '?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -95,22 +126,19 @@ function Install-ZonePatch([string]$GameDir) {
             'GAMMA-Zone-Setup.ps1', 'GAMMA-Zone-Setup.cmd',
             'GAMMA-Zone-Launcher.ps1', 'GAMMA-Zone-Launcher.cmd'
         )) {
+        $dest = Join-Path $filesDir $name
+        $out = Get-ReplaceablePath $dest
         try {
-            Invoke-WebRequest -Uri "$GitHubRaw/$name" -OutFile (Join-Path $filesDir $name) -UseBasicParsing
+            Invoke-WebRequest -Uri "$GitHubRaw/$name" -OutFile $out -UseBasicParsing
         }
         catch {
-            $local = Join-Path $PSScriptRoot $name
-            if (Test-Path -LiteralPath $local -PathType Leaf) {
-                Copy-Item -LiteralPath $local -Destination (Join-Path $filesDir $name) -Force
-            }
+            Copy-Unlocked (Join-Path $PSScriptRoot $name) $dest
         }
     }
     foreach ($exe in @('GAMMA-Zone-Launcher.exe', 'GAMMA-Zone-Setup.exe')) {
         $src = Join-Path $RepoRoot $exe
         if (-not (Test-Path -LiteralPath $src)) { $src = Join-Path $PSScriptRoot $exe }
-        if (Test-Path -LiteralPath $src -PathType Leaf) {
-            Copy-Item -LiteralPath $src -Destination (Join-Path $GameDir $exe) -Force
-        }
+        Copy-Unlocked $src (Join-Path $GameDir $exe)
     }
     return $remote
 }
