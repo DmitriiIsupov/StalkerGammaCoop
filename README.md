@@ -1,39 +1,31 @@
 ﻿# Stalker GAMMA Zone Coop
 
-Кооператив для GAMMA Zone. Установщик и лаунчер лежат здесь. **Ссылку на полный архив автор даёт отдельно** — в репозитории её нет.
+Кооператив для GAMMA Zone. В корне репозитория только установщик и лаунчер. **Ссылку на полный архив автор даёт отдельно.**
 
 ## Установка
 
-1. Скачайте [GAMMA-Zone-Setup.exe](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.exe) (лучше вместе с [GAMMA-Zone-Setup.ps1](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.ps1)).
-2. Запустите `GAMMA-Zone-Setup.exe`.
-3. Вставьте **публичную ссылку Яндекс Диска**, которую вам прислали (папка, где лежит `GAMMA-Zone-Full.zip`).
-4. Выберите папку латиницей без пробелов, например `C:\Games\GAMMAZone`.
+1. Скачайте [GAMMA-Zone-Setup.exe](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.exe).
+2. Запустите его.
+3. Вставьте **публичную ссылку Яндекс Диска**, которую вам прислали (папка с `GAMMA-Zone-Full.zip`).
+4. Укажите папку латиницей без пробелов, например `C:\Games\GAMMAZone`.
 5. Нажмите **Установить**.
 
-На диске желательно **90+ ГБ**. Установщик скачает полный архив по вашей ссылке (умеет докачивать), поставит игру и накатит патч с GitHub. Ссылка запоминается только на этом компьютере, в GitHub не уходит.
+На диске желательно **90+ ГБ**. Скрипты установщик подтягивает сам. Ссылка на Диск запоминается только на этом компьютере.
 
-Если `GAMMA-Zone-Full.zip` уже целиком лежит в `Downloads`, установщик может взять его оттуда.
+## Игра
 
-Игру запускайте через [GAMMA-Zone-Launcher.exe](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Launcher.exe) или ярлык **GAMMA Zone**. Лаунчеру ссылка на Диск не нужна — он качает только маленькие патчи с GitHub.
-
-Если `.exe` не открывается: [GAMMA-Zone-Setup.cmd](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Setup.cmd). Консоль: `GAMMA-Zone-Setup.cmd /console`.
+Запускайте [GAMMA-Zone-Launcher.exe](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Launcher.exe) или ярлык **GAMMA Zone**. Лаунчер проверяет патч на GitHub и стартует игру.
 
 ## Обновление
 
-Лаунчер → **Играть**. Либо Setup → **Обновить**, либо `Update-GAMMA-Zone.cmd` в папке игры.
-
-Запасной патч: [GAMMA-Zone-Update.zip](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/GAMMA-Zone-Update.zip).
-
-## Ручная установка
-
-Распакуйте `GAMMA-Zone-Full.zip` с вашей ссылки Диска и запустите `Установить игру.cmd`. Потом скопируйте лаунчер из этого репозитория в папку игры.
+Лаунчер → **Играть**. Запасной патч: [files/GAMMA-Zone-Update.zip](https://github.com/DmitriiIsupov/StalkerGammaCoop/raw/main/files/GAMMA-Zone-Update.zip).
 
 ## Для автора релиза
 
-Ссылку на Диск не коммитьте. Друзьям её шлите лично (чат, Discord).
+Скрипты, `VERSION` и zip патча лежат в папке [files](files). Ссылку на Диск не коммитьте.
 
-1. Соберите новый `GAMMA-Zone-Update.zip` с путями `Anomaly/...` и `MO2/...`.
-2. Увеличьте число в `VERSION`.
-3. Замените zip в репозитории и отправьте коммит.
+1. Соберите новый `files/GAMMA-Zone-Update.zip` с путями `Anomaly/...` и `MO2/...`.
+2. Увеличьте число в `files/VERSION`.
+3. Коммит и push.
 
-Текущая версия патча: см. [VERSION](VERSION).
+Текущая версия патча: [files/VERSION](files/VERSION).

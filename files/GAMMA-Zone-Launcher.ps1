@@ -4,8 +4,9 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = 'DmitriiIsupov/StalkerGammaCoop'
 $Branch = 'main'
-$GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
-$GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
+$GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch/files"
+$GitHubZip = "https://github.com/$Repo/raw/$Branch/files/GAMMA-Zone-Update.zip"
+$RepoRoot = if ((Split-Path -Leaf $PSScriptRoot) -eq 'files') { Split-Path $PSScriptRoot } else { $PSScriptRoot }
 $ConfigDir = Join-Path $env:LOCALAPPDATA 'GAMMAZone'
 $ConfigPath = Join-Path $ConfigDir 'gamepath.txt'
 
@@ -22,7 +23,11 @@ function Save-GamePath([string]$Path) {
 
 function Get-GameRoot {
     $candidates = @()
-    if ($PSScriptRoot) { $candidates += $PSScriptRoot }
+    if ($PSScriptRoot) {
+        $candidates += $PSScriptRoot
+        $candidates += (Split-Path $PSScriptRoot)
+    }
+    if ($RepoRoot) { $candidates += $RepoRoot }
     if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
         $candidates += (Get-Content -LiteralPath $ConfigPath -Raw).Trim()
     }
@@ -44,8 +49,8 @@ function Get-LocalVersion([string]$GameDir) {
 function Get-RemoteVersion {
     $urls = @(
         "$GitHubRaw/VERSION",
-        "https://github.com/$Repo/raw/$Branch/VERSION",
-        "https://cdn.jsdelivr.net/gh/$Repo@$Branch/VERSION"
+        "https://github.com/$Repo/raw/$Branch/files/VERSION",
+        "https://cdn.jsdelivr.net/gh/$Repo@$Branch/files/VERSION"
     )
     $last = $null
     foreach ($url in $urls) {
@@ -67,23 +72,26 @@ function Install-ZonePatch([string]$GameDir) {
     $remote = Get-RemoteVersion
     Set-Content -LiteralPath (Join-Path $GameDir 'VERSION') -Value $remote -Encoding ASCII
 
+    $filesDir = Join-Path $GameDir 'files'
+    [void][IO.Directory]::CreateDirectory($filesDir)
     foreach ($name in @(
             'Update-GAMMA-Zone.ps1', 'Update-GAMMA-Zone.cmd',
             'GAMMA-Zone-Setup.ps1', 'GAMMA-Zone-Setup.cmd',
             'GAMMA-Zone-Launcher.ps1', 'GAMMA-Zone-Launcher.cmd'
         )) {
         try {
-            Invoke-WebRequest -Uri "$GitHubRaw/$name" -OutFile (Join-Path $GameDir $name) -UseBasicParsing
+            Invoke-WebRequest -Uri "$GitHubRaw/$name" -OutFile (Join-Path $filesDir $name) -UseBasicParsing
         }
         catch {
             $local = Join-Path $PSScriptRoot $name
             if (Test-Path -LiteralPath $local -PathType Leaf) {
-                Copy-Item -LiteralPath $local -Destination (Join-Path $GameDir $name) -Force
+                Copy-Item -LiteralPath $local -Destination (Join-Path $filesDir $name) -Force
             }
         }
     }
     foreach ($exe in @('GAMMA-Zone-Launcher.exe', 'GAMMA-Zone-Setup.exe')) {
-        $src = Join-Path $PSScriptRoot $exe
+        $src = Join-Path $RepoRoot $exe
+        if (-not (Test-Path -LiteralPath $src)) { $src = Join-Path $PSScriptRoot $exe }
         if (Test-Path -LiteralPath $src -PathType Leaf) {
             Copy-Item -LiteralPath $src -Destination (Join-Path $GameDir $exe) -Force
         }
@@ -336,12 +344,12 @@ function Show-Launcher {
         })
 
     $btnSetup.Add_Click({
-            $setup = Join-Path $PSScriptRoot 'GAMMA-Zone-Setup.exe'
+            $setup = Join-Path $RepoRoot 'GAMMA-Zone-Setup.exe'
             if (-not (Test-Path -LiteralPath $setup)) {
                 $setup = Join-Path $PSScriptRoot 'GAMMA-Zone-Setup.cmd'
             }
             if (Test-Path -LiteralPath $setup) {
-                Start-Process -FilePath $setup -WorkingDirectory $PSScriptRoot
+                Start-Process -FilePath $setup -WorkingDirectory $RepoRoot
             }
             else {
                 Start-Process 'https://github.com/DmitriiIsupov/StalkerGammaCoop'

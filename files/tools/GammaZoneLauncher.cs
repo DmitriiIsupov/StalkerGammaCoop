@@ -6,8 +6,9 @@ using System.Windows.Forms;
 
 internal static class Program
 {
+    private const string ScriptName = "GAMMA-Zone-Launcher.ps1";
     private const string ScriptUrl =
-        "https://raw.githubusercontent.com/DmitriiIsupov/StalkerGammaCoop/main/GAMMA-Zone-Setup.ps1";
+        "https://raw.githubusercontent.com/DmitriiIsupov/StalkerGammaCoop/main/files/GAMMA-Zone-Launcher.ps1";
 
     [STAThread]
     private static int Main()
@@ -16,10 +17,10 @@ internal static class Program
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             string dir = AppDomain.CurrentDomain.BaseDirectory;
-            string script = Path.Combine(dir, "GAMMA-Zone-Setup.ps1");
-            if (!File.Exists(script))
+            string script = ResolveScript(dir);
+            if (script == null)
             {
-                script = Path.Combine(Path.GetTempPath(), "GAMMA-Zone-Setup.ps1");
+                script = Path.Combine(Path.GetTempPath(), ScriptName);
                 using (var client = new WebClient())
                 {
                     client.DownloadFile(ScriptUrl, script);
@@ -42,5 +43,19 @@ internal static class Program
             MessageBox.Show(ex.Message, "GAMMA Zone", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    private static string ResolveScript(string dir)
+    {
+        string[] candidates =
+        {
+            Path.Combine(dir, "files", ScriptName),
+            Path.Combine(dir, ScriptName)
+        };
+        foreach (string path in candidates)
+        {
+            if (File.Exists(path)) return path;
+        }
+        return null;
     }
 }

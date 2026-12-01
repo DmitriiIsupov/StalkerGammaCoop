@@ -15,8 +15,9 @@ $Branch = 'main'
 $script:YandexPublicUrl = $null
 $FullZipName = 'GAMMA-Zone-Full.zip'
 $DiskUrlConfig = Join-Path $env:LOCALAPPDATA 'GAMMAZone\diskurl.txt'
-$GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
-$GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
+$GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch/files"
+$GitHubZip = "https://github.com/$Repo/raw/$Branch/files/GAMMA-Zone-Update.zip"
+$RepoRoot = if ((Split-Path -Leaf $PSScriptRoot) -eq 'files') { Split-Path $PSScriptRoot } else { $PSScriptRoot }
 $RequiredGameBytes = [long]96636764160
 
 function Test-InstallCancelled {
@@ -184,6 +185,7 @@ function Get-YandexDownloadHref([string]$DiskPath) {
 function Find-LocalFullZip([long]$ExpectedSize, [string]$ParentDir) {
     $candidates = @(
         (Join-Path $PSScriptRoot $FullZipName)
+        (Join-Path $RepoRoot $FullZipName)
         (Join-Path $env:USERPROFILE "Downloads\$FullZipName")
         (Join-Path $ParentDir $FullZipName)
     )
@@ -310,13 +312,15 @@ function Install-LatestPatch([string]$GameDir) {
     Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath (Join-Path $GameDir 'VERSION') -Value $remoteVersion -Encoding ASCII
 
+    $filesDir = Join-Path $GameDir 'files'
+    [void][IO.Directory]::CreateDirectory($filesDir)
     foreach ($name in @(
             'Update-GAMMA-Zone.ps1', 'Update-GAMMA-Zone.cmd',
             'GAMMA-Zone-Setup.ps1', 'GAMMA-Zone-Setup.cmd',
             'GAMMA-Zone-Launcher.ps1', 'GAMMA-Zone-Launcher.cmd'
         )) {
         $url = "$GitHubRaw/$name"
-        $out = Join-Path $GameDir $name
+        $out = Join-Path $filesDir $name
         try {
             Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
         }
@@ -328,7 +332,8 @@ function Install-LatestPatch([string]$GameDir) {
         }
     }
     foreach ($exe in @('GAMMA-Zone-Setup.exe', 'GAMMA-Zone-Launcher.exe')) {
-        $exeSrc = Join-Path $PSScriptRoot $exe
+        $exeSrc = Join-Path $RepoRoot $exe
+        if (-not (Test-Path -LiteralPath $exeSrc)) { $exeSrc = Join-Path $PSScriptRoot $exe }
         if (Test-Path -LiteralPath $exeSrc -PathType Leaf) {
             Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $GameDir $exe) -Force
         }

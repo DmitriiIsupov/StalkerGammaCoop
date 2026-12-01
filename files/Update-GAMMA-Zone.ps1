@@ -3,10 +3,14 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = 'DmitriiIsupov/StalkerGammaCoop'
 $Branch = 'main'
-$VersionUrl = "https://raw.githubusercontent.com/$Repo/$Branch/VERSION"
-$ZipUrl = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
+$VersionUrl = "https://raw.githubusercontent.com/$Repo/$Branch/files/VERSION"
+$ZipUrl = "https://github.com/$Repo/raw/$Branch/files/GAMMA-Zone-Update.zip"
 
-$InstallDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$InstallDir = $here
+if (Test-Path -LiteralPath (Join-Path (Split-Path $here) 'Play-GAMMA-Zone.cmd')) {
+    $InstallDir = Split-Path $here
+}
 $LocalVersionFile = Join-Path $InstallDir 'VERSION'
 $TempZip = Join-Path $env:TEMP 'GAMMA-Zone-Update.zip'
 
