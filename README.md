@@ -2,9 +2,11 @@
 
 Кооператив для GAMMA Zone. Полную установку качаете один раз. Потом обновляется только маленький патч.
 
+**Полный архив:** [https://disk.yandex.ru/d/zY9iXrgvRHAsQA](https://disk.yandex.ru/d/zY9iXrgvRHAsQA)
+
 ## 1. Первая установка
 
-1. Скачайте полный архив **GAMMA-Zone-Full.zip** (лежит на диске / в облаке автора — ссылку пришлём в этот README).
+1. Скачайте полный архив **[GAMMA-Zone-Full.zip](https://disk.yandex.ru/d/zY9iXrgvRHAsQA)** (Яндекс Диск).
 2. Распакуйте его куда удобно. В папке должен быть `Play-GAMMA-Zone.cmd`.
 3. Скопируйте сюда из этого репозитория файлы:
    - `Update-GAMMA-Zone.cmd`
