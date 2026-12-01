@@ -384,9 +384,10 @@ function Show-GammaZoneGui {
     $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(196, 196, 180)
 
     $lblDisk = New-Object System.Windows.Forms.Label
-    $lblDisk.Text = 'Ссылка на Яндекс Диск (для первой установки):'
+    $lblDisk.Text = 'Ссылка на Яндекс Диск — вставьте сюда (её дают отдельно, не из GitHub):'
     $lblDisk.Location = New-Object System.Drawing.Point(22, 90)
     $lblDisk.AutoSize = $true
+    $lblDisk.ForeColor = [System.Drawing.Color]::FromArgb(214, 186, 92)
 
     $txtDisk = New-Object System.Windows.Forms.TextBox
     $txtDisk.Location = New-Object System.Drawing.Point(24, 112)
@@ -507,7 +508,6 @@ function Show-GammaZoneGui {
                 $lblSpace.Text = "Игра уже найдена. Свободно на ${root}: $free ГБ. Будет установлено только обновление."
                 $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
                 $btnInstall.Text = 'Обновить'
-                $txtDisk.Enabled = $false
             }
             else {
                 $lblSpace.Text = "Свободно на ${root}: $free ГБ. Для полной установки желательно 90+ ГБ и ссылка на Диск."
