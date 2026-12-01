@@ -1,6 +1,7 @@
 ﻿#Requires -Version 5.1
 param(
     [string]$Destination,
+    [string]$DiskUrl,
     [switch]$Console
 )
 
@@ -9,8 +10,9 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = 'DmitriiIsupov/StalkerGammaCoop'
 $Branch = 'main'
-$YandexPublicUrl = 'https://disk.yandex.ru/d/zY9iXrgvRHAsQA'
+$script:YandexPublicUrl = $null
 $FullZipName = 'GAMMA-Zone-Full.zip'
+$DiskUrlConfig = Join-Path $env:LOCALAPPDATA 'GAMMAZone\diskurl.txt'
 $GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
 $GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
 $RequiredGameBytes = [long]96636764160
@@ -58,8 +60,38 @@ function Test-GameInstalled([string]$Path) {
            (Test-Path -LiteralPath (Join-Path $Path 'Anomaly\fsgame.ltx') -PathType Leaf)
 }
 
+function ConvertTo-DiskPublicUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+    $Url = $Url.Trim().Trim('"').Trim("'")
+    if ($Url -match 'https://(?:disk\.yandex\.[a-z.]+|yadi\.sk)/d/[A-Za-z0-9_-]+') {
+        return $Matches[0]
+    }
+    throw 'Вставьте публичную ссылку Яндекс Диска вида https://disk.yandex.ru/d/XXXX'
+}
+
+function Get-SavedDiskUrl {
+    if (Test-Path -LiteralPath $DiskUrlConfig -PathType Leaf) {
+        $saved = (Get-Content -LiteralPath $DiskUrlConfig -Raw).Trim()
+        if ($saved) {
+            try { return ConvertTo-DiskPublicUrl $saved } catch { return $null }
+        }
+    }
+    return $null
+}
+
+function Save-DiskUrl([string]$Url) {
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $DiskUrlConfig))
+    Set-Content -LiteralPath $DiskUrlConfig -Value $Url -Encoding ASCII
+}
+
+function Set-YandexPublicUrl([string]$Url) {
+    $script:YandexPublicUrl = ConvertTo-DiskPublicUrl $Url
+    Save-DiskUrl $script:YandexPublicUrl
+}
+
 function Get-YandexFullFile {
-    $key = [uri]::EscapeDataString($YandexPublicUrl)
+    if (-not $script:YandexPublicUrl) { throw 'Не указана ссылка на Яндекс Диск.' }
+    $key = [uri]::EscapeDataString($script:YandexPublicUrl)
     $meta = Invoke-RestMethod "https://cloud-api.yandex.net/v1/disk/public/resources?public_key=$key&limit=100"
     $file = @($meta._embedded.items) | Where-Object { $_.type -eq 'file' -and $_.name -eq $FullZipName } | Select-Object -First 1
     if (-not $file) { throw "На Яндекс Диске не найден $FullZipName." }
@@ -67,7 +99,8 @@ function Get-YandexFullFile {
 }
 
 function Get-YandexDownloadHref([string]$DiskPath) {
-    $key = [uri]::EscapeDataString($YandexPublicUrl)
+    if (-not $script:YandexPublicUrl) { throw 'Не указана ссылка на Яндекс Диск.' }
+    $key = [uri]::EscapeDataString($script:YandexPublicUrl)
     $path = [uri]::EscapeDataString($DiskPath)
     $dl = Invoke-RestMethod "https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=$key&path=$path"
     if (-not $dl.href) { throw 'Яндекс Диск не выдал ссылку на скачивание.' }
@@ -228,7 +261,8 @@ function Install-LatestPatch([string]$GameDir) {
 function Invoke-GammaZoneInstall {
     param(
         [string]$Destination,
-        [bool]$RemoveArchives
+        [bool]$RemoveArchives,
+        [string]$DiskUrl
     )
 
     if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Major -lt 10) {
@@ -246,6 +280,12 @@ function Invoke-GammaZoneInstall {
         Update-Ui -Percent 100 -Status 'Готово' -Log "Запуск: $Destination\Play-GAMMA-Zone.cmd"
         return @{ Path = $Destination; UpdatedOnly = $true }
     }
+
+    if ([string]::IsNullOrWhiteSpace($DiskUrl)) { $DiskUrl = Get-SavedDiskUrl }
+    if ([string]::IsNullOrWhiteSpace($DiskUrl)) {
+        throw 'Для первой установки вставьте ссылку на Яндекс Диск, которую вам дали отдельно. В репозитории её нет.'
+    }
+    Set-YandexPublicUrl $DiskUrl
 
     Update-Ui -Percent 1 -Status 'Связь с Яндекс Диском' -Log 'Получаю данные полного архива'
     $remote = Get-YandexFullFile
@@ -317,7 +357,7 @@ function Show-GammaZoneGui {
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'GAMMA Zone — установщик'
-    $form.Size = New-Object System.Drawing.Size(640, 560)
+    $form.Size = New-Object System.Drawing.Size(640, 610)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
@@ -338,18 +378,31 @@ function Show-GammaZoneGui {
     $title.AutoSize = $true
 
     $subtitle = New-Object System.Windows.Forms.Label
-    $subtitle.Text = 'Полный архив с Яндекс Диска, обновления с GitHub'
+    $subtitle.Text = 'Ссылку на Диск вставляете сами. Патчи — с GitHub'
     $subtitle.Location = New-Object System.Drawing.Point(22, 46)
     $subtitle.AutoSize = $true
     $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(196, 196, 180)
 
+    $lblDisk = New-Object System.Windows.Forms.Label
+    $lblDisk.Text = 'Ссылка на Яндекс Диск (для первой установки):'
+    $lblDisk.Location = New-Object System.Drawing.Point(22, 90)
+    $lblDisk.AutoSize = $true
+
+    $txtDisk = New-Object System.Windows.Forms.TextBox
+    $txtDisk.Location = New-Object System.Drawing.Point(24, 112)
+    $txtDisk.Size = New-Object System.Drawing.Size(580, 26)
+    $txtDisk.Text = $(if ($DiskUrl) { $DiskUrl } elseif (Get-SavedDiskUrl) { Get-SavedDiskUrl } else { '' })
+    $txtDisk.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 16)
+    $txtDisk.ForeColor = [System.Drawing.Color]::FromArgb(232, 228, 214)
+    $txtDisk.BorderStyle = 'FixedSingle'
+
     $lblPath = New-Object System.Windows.Forms.Label
     $lblPath.Text = 'Папка установки (латиница, без пробелов):'
-    $lblPath.Location = New-Object System.Drawing.Point(22, 96)
+    $lblPath.Location = New-Object System.Drawing.Point(22, 146)
     $lblPath.AutoSize = $true
 
     $txtPath = New-Object System.Windows.Forms.TextBox
-    $txtPath.Location = New-Object System.Drawing.Point(24, 118)
+    $txtPath.Location = New-Object System.Drawing.Point(24, 168)
     $txtPath.Size = New-Object System.Drawing.Size(470, 26)
     $txtPath.Text = $(if ($Destination) { $Destination } else { 'C:\Games\GAMMAZone' })
     $txtPath.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 16)
@@ -358,48 +411,48 @@ function Show-GammaZoneGui {
 
     $btnBrowse = New-Object System.Windows.Forms.Button
     $btnBrowse.Text = 'Обзор...'
-    $btnBrowse.Location = New-Object System.Drawing.Point(504, 116)
+    $btnBrowse.Location = New-Object System.Drawing.Point(504, 166)
     $btnBrowse.Size = New-Object System.Drawing.Size(100, 28)
     $btnBrowse.FlatStyle = 'Flat'
     $btnBrowse.BackColor = [System.Drawing.Color]::FromArgb(62, 68, 48)
     $btnBrowse.ForeColor = $form.ForeColor
 
     $lblSpace = New-Object System.Windows.Forms.Label
-    $lblSpace.Location = New-Object System.Drawing.Point(24, 150)
+    $lblSpace.Location = New-Object System.Drawing.Point(24, 200)
     $lblSpace.Size = New-Object System.Drawing.Size(580, 20)
     $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
 
     $chkClean = New-Object System.Windows.Forms.CheckBox
     $chkClean.Text = 'Удалить скачанный архив после установки'
-    $chkClean.Location = New-Object System.Drawing.Point(24, 176)
+    $chkClean.Location = New-Object System.Drawing.Point(24, 226)
     $chkClean.Size = New-Object System.Drawing.Size(400, 22)
     $chkClean.Checked = $true
     $chkClean.ForeColor = $form.ForeColor
 
     $chkLaunch = New-Object System.Windows.Forms.CheckBox
     $chkLaunch.Text = 'Запустить игру, когда всё будет готово'
-    $chkLaunch.Location = New-Object System.Drawing.Point(24, 200)
+    $chkLaunch.Location = New-Object System.Drawing.Point(24, 250)
     $chkLaunch.Size = New-Object System.Drawing.Size(400, 22)
     $chkLaunch.Checked = $false
     $chkLaunch.ForeColor = $form.ForeColor
 
     $bar = New-Object System.Windows.Forms.ProgressBar
-    $bar.Location = New-Object System.Drawing.Point(24, 232)
+    $bar.Location = New-Object System.Drawing.Point(24, 282)
     $bar.Size = New-Object System.Drawing.Size(580, 22)
     $bar.Minimum = 0
     $bar.Maximum = 100
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Text = 'Укажите папку и нажмите «Установить»'
-    $lblStatus.Location = New-Object System.Drawing.Point(24, 260)
+    $lblStatus.Text = 'Вставьте ссылку на Диск, укажите папку и нажмите «Установить»'
+    $lblStatus.Location = New-Object System.Drawing.Point(24, 310)
     $lblStatus.Size = New-Object System.Drawing.Size(580, 20)
 
     $log = New-Object System.Windows.Forms.TextBox
     $log.Multiline = $true
     $log.ReadOnly = $true
     $log.ScrollBars = 'Vertical'
-    $log.Location = New-Object System.Drawing.Point(24, 286)
-    $log.Size = New-Object System.Drawing.Size(580, 160)
+    $log.Location = New-Object System.Drawing.Point(24, 336)
+    $log.Size = New-Object System.Drawing.Size(580, 150)
     $log.BackColor = [System.Drawing.Color]::FromArgb(14, 14, 12)
     $log.ForeColor = [System.Drawing.Color]::FromArgb(196, 210, 164)
     $log.BorderStyle = 'FixedSingle'
@@ -407,7 +460,7 @@ function Show-GammaZoneGui {
 
     $btnInstall = New-Object System.Windows.Forms.Button
     $btnInstall.Text = 'Установить'
-    $btnInstall.Location = New-Object System.Drawing.Point(314, 462)
+    $btnInstall.Location = New-Object System.Drawing.Point(314, 502)
     $btnInstall.Size = New-Object System.Drawing.Size(140, 36)
     $btnInstall.FlatStyle = 'Flat'
     $btnInstall.BackColor = [System.Drawing.Color]::FromArgb(214, 186, 92)
@@ -416,7 +469,7 @@ function Show-GammaZoneGui {
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Закрыть'
-    $btnClose.Location = New-Object System.Drawing.Point(464, 462)
+    $btnClose.Location = New-Object System.Drawing.Point(464, 502)
     $btnClose.Size = New-Object System.Drawing.Size(140, 36)
     $btnClose.FlatStyle = 'Flat'
     $btnClose.BackColor = [System.Drawing.Color]::FromArgb(62, 68, 48)
@@ -424,7 +477,7 @@ function Show-GammaZoneGui {
     $form.CancelButton = $btnClose
 
     $header.Controls.AddRange(@($title, $subtitle))
-    $form.Controls.AddRange(@($header, $lblPath, $txtPath, $btnBrowse, $lblSpace, $chkClean, $chkLaunch, $bar, $lblStatus, $log, $btnInstall, $btnClose))
+    $form.Controls.AddRange(@($header, $lblDisk, $txtDisk, $lblPath, $txtPath, $btnBrowse, $lblSpace, $chkClean, $chkLaunch, $bar, $lblStatus, $log, $btnInstall, $btnClose))
 
     $script:Ui = @{
         Form   = $form
@@ -454,11 +507,13 @@ function Show-GammaZoneGui {
                 $lblSpace.Text = "Игра уже найдена. Свободно на ${root}: $free ГБ. Будет установлено только обновление."
                 $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
                 $btnInstall.Text = 'Обновить'
+                $txtDisk.Enabled = $false
             }
             else {
-                $lblSpace.Text = "Свободно на ${root}: $free ГБ. Для полной установки желательно 90+ ГБ."
+                $lblSpace.Text = "Свободно на ${root}: $free ГБ. Для полной установки желательно 90+ ГБ и ссылка на Диск."
                 $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
                 $btnInstall.Text = 'Установить'
+                $txtDisk.Enabled = $true
             }
         }
         catch {
@@ -485,7 +540,8 @@ function Show-GammaZoneGui {
                 $btnInstall.Enabled = $false
                 $btnBrowse.Enabled = $false
                 $txtPath.Enabled = $false
-                $result = Invoke-GammaZoneInstall -Destination $txtPath.Text -RemoveArchives $chkClean.Checked
+                $txtDisk.Enabled = $false
+                $result = Invoke-GammaZoneInstall -Destination $txtPath.Text -RemoveArchives $chkClean.Checked -DiskUrl $txtDisk.Text
                 $msg = if ($result.UpdatedOnly) { 'Патч установлен.' } else { 'Установка завершена.' }
                 [System.Windows.Forms.MessageBox]::Show("$msg`n$($result.Path)\Play-GAMMA-Zone.cmd", 'GAMMA Zone', 'OK', 'Information') | Out-Null
                 if ($chkLaunch.Checked) {
@@ -518,6 +574,7 @@ if (-not $Console) {
         $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $args = @('-STA', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
         if ($Destination) { $args += @('-Destination', $Destination) }
+        if ($DiskUrl) { $args += @('-DiskUrl', $DiskUrl) }
         $p = Start-Process -FilePath $ps -ArgumentList $args -Wait -PassThru
         exit $p.ExitCode
     }
@@ -530,7 +587,14 @@ try {
         $Destination = Read-Host 'Куда установить игру? Enter — C:\Games\GAMMAZone'
         if ([string]::IsNullOrWhiteSpace($Destination)) { $Destination = 'C:\Games\GAMMAZone' }
     }
-    $result = Invoke-GammaZoneInstall -Destination $Destination -RemoveArchives $true
+    if ([string]::IsNullOrWhiteSpace($DiskUrl) -and -not (Test-GameInstalled $Destination)) {
+        $hint = Get-SavedDiskUrl
+        $prompt = 'Ссылка на Яндекс Диск (её дают отдельно, не из GitHub)'
+        if ($hint) { $prompt = "Ссылка на Диск. Enter — сохранённая" }
+        $entered = Read-Host $prompt
+        if ([string]::IsNullOrWhiteSpace($entered)) { $DiskUrl = $hint } else { $DiskUrl = $entered }
+    }
+    $result = Invoke-GammaZoneInstall -Destination $Destination -RemoveArchives $true -DiskUrl $DiskUrl
     Write-Host ''
     Write-Host "Готово. $($result.Path)\Play-GAMMA-Zone.cmd" -ForegroundColor Green
 }
