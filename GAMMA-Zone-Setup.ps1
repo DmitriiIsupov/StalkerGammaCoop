@@ -19,6 +19,59 @@ $GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
 $GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
 $RequiredGameBytes = [long]96636764160
 
+function Test-InstallCancelled {
+    return [bool]($global:GammaSync -and $global:GammaSync.Cancel)
+}
+
+function Assert-NotCancelled {
+    if (Test-InstallCancelled) { throw 'GAMMA_CANCELLED' }
+}
+
+function Stop-TrackedInstallProcesses {
+    if (-not $global:GammaSync) { return }
+    foreach ($name in @('CurlPid', 'InstallPid')) {
+        $procId = $global:GammaSync[$name]
+        if ($procId) {
+            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Undo-SessionDownload {
+    Stop-TrackedInstallProcesses
+    Start-Sleep -Milliseconds 800
+    if (-not $global:GammaSync) { return }
+    $zip = $global:GammaSync.ZipPath
+    $startLen = 0L
+    if ($null -ne $global:GammaSync.ZipStartLength) { $startLen = [long]$global:GammaSync.ZipStartLength }
+    $existed = [bool]$global:GammaSync.ZipExisted
+    if ($zip -and (Test-Path -LiteralPath $zip -PathType Leaf)) {
+        $tries = 0
+        while ($tries -lt 8) {
+            try {
+                if (-not $existed -or $startLen -le 0) {
+                    Remove-Item -LiteralPath $zip -Force
+                }
+                else {
+                    $fs = [IO.File]::Open($zip, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                    try { $fs.SetLength($startLen) } finally { $fs.Close() }
+                }
+                break
+            }
+            catch {
+                $tries++
+                Start-Sleep -Milliseconds 400
+            }
+        }
+        if ((-not $existed -or $startLen -le 0) -and (Test-Path -LiteralPath $zip)) {
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($global:GammaSync.CreatedWorkDir -and $global:GammaSync.WorkDir -and (Test-Path -LiteralPath $global:GammaSync.WorkDir)) {
+        Remove-Item -LiteralPath $global:GammaSync.WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Format-Eta([double]$Seconds) {
     if ($Seconds -lt 0 -or $Seconds -gt 86400 * 7) { return 'считаю время...' }
     $Seconds = [math]::Max(0, $Seconds)
@@ -166,6 +219,7 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
         if ($have -eq $ExpectedSize) { return }
         if ($attempt -gt 30) { throw 'Не удалось докачать полный архив. Запустите установщик ещё раз.' }
 
+        Assert-NotCancelled
         Update-Ui -Status 'Получаю ссылку Яндекс Диска...' -Log 'Окно может подождать пару секунд — это нормально.'
         $href = Get-YandexDownloadHref $DiskPath
         $argList = @(
@@ -176,7 +230,12 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
             $href
         )
         $proc = Start-Process -FilePath $curl.Source -ArgumentList $argList -PassThru -WindowStyle Hidden
+        if ($global:GammaSync) { $global:GammaSync.CurlPid = $proc.Id }
         while (-not $proc.HasExited) {
+            if (Test-InstallCancelled) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                throw 'GAMMA_CANCELLED'
+            }
             Start-Sleep -Milliseconds 500
             if (Test-Path -LiteralPath $OutFile -PathType Leaf) { $have = (Get-Item -LiteralPath $OutFile).Length }
             $pct = 1 + [int](($have / $ExpectedSize) * 34)
@@ -217,6 +276,7 @@ function Expand-FullZip([string]$ZipPath, [string]$TargetDir) {
         if ($total -lt 1) { $total = 1 }
         $done = 0L
         foreach ($entry in $zip.Entries) {
+            Assert-NotCancelled
             $relative = $entry.FullName -replace '/', '\'
             if ([string]::IsNullOrWhiteSpace($relative)) { continue }
             $dest = Join-Path $TargetDir $relative
@@ -335,7 +395,17 @@ function Invoke-GammaZoneInstall {
     $zipPath = Find-LocalFullZip $expectedSize $parent
     if (-not $zipPath) {
         $zipPath = Join-Path $parent $FullZipName
+        if ($global:GammaSync) {
+            $global:GammaSync.ZipPath = $zipPath
+            $global:GammaSync.ZipExisted = [bool](Test-Path -LiteralPath $zipPath -PathType Leaf)
+            $global:GammaSync.ZipStartLength = 0L
+            if ($global:GammaSync.ZipExisted) {
+                $global:GammaSync.ZipStartLength = (Get-Item -LiteralPath $zipPath).Length
+            }
+        }
+        Assert-NotCancelled
         Invoke-ResumeDownload -OutFile $zipPath -DiskPath $diskPath -ExpectedSize $expectedSize
+        Assert-NotCancelled
     }
     else {
         Update-Ui -Percent 35 -Status 'Архив найден локально'
@@ -344,6 +414,11 @@ function Invoke-GammaZoneInstall {
     $bundleScript = Join-Path $workDir 'Data\Install-Game.ps1'
     $base7z = Join-Path $workDir 'Data\GAMMA-Base.7z'
     if (-not ((Test-Path -LiteralPath $bundleScript) -and (Test-Path -LiteralPath $base7z))) {
+        if ($global:GammaSync) {
+            $global:GammaSync.WorkDir = $workDir
+            $global:GammaSync.CreatedWorkDir = -not (Test-Path -LiteralPath $workDir -PathType Container)
+        }
+        Assert-NotCancelled
         Expand-FullZip -ZipPath $zipPath -TargetDir $workDir
     }
 
@@ -358,7 +433,12 @@ function Invoke-GammaZoneInstall {
         '-File', $bundleScript,
         '-Destination', $Destination
     ) -PassThru -WindowStyle Hidden
+    if ($global:GammaSync) { $global:GammaSync.InstallPid = $install.Id }
     while (-not $install.HasExited) {
+        if (Test-InstallCancelled) {
+            Stop-Process -Id $install.Id -Force -ErrorAction SilentlyContinue
+            throw 'GAMMA_CANCELLED'
+        }
         Start-Sleep -Milliseconds 400
         Update-Ui -BarStyle Marquee -Status 'Установка игры (распаковка GAMMA)'
     }
@@ -494,6 +574,15 @@ function Show-GammaZoneGui {
     $log.BorderStyle = 'FixedSingle'
     $log.Font = New-Object System.Drawing.Font('Consolas', 8.5)
 
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Отмена'
+    $btnCancel.Location = New-Object System.Drawing.Point(164, 502)
+    $btnCancel.Size = New-Object System.Drawing.Size(140, 36)
+    $btnCancel.FlatStyle = 'Flat'
+    $btnCancel.BackColor = [System.Drawing.Color]::FromArgb(90, 48, 42)
+    $btnCancel.ForeColor = $form.ForeColor
+    $btnCancel.Enabled = $false
+
     $btnInstall = New-Object System.Windows.Forms.Button
     $btnInstall.Text = 'Установить'
     $btnInstall.Location = New-Object System.Drawing.Point(314, 502)
@@ -513,7 +602,7 @@ function Show-GammaZoneGui {
     $form.CancelButton = $btnClose
 
     $header.Controls.AddRange(@($title, $subtitle))
-    $form.Controls.AddRange(@($header, $lblDisk, $txtDisk, $lblPath, $txtPath, $btnBrowse, $lblSpace, $chkClean, $chkLaunch, $bar, $lblStatus, $log, $btnInstall, $btnClose))
+    $form.Controls.AddRange(@($header, $lblDisk, $txtDisk, $lblPath, $txtPath, $btnBrowse, $lblSpace, $chkClean, $chkLaunch, $bar, $lblStatus, $log, $btnCancel, $btnInstall, $btnClose))
 
     $script:Ui = @{
         Form   = $form
@@ -603,9 +692,15 @@ function Show-GammaZoneGui {
             $progressTimer.Stop()
             $btnInstall.Enabled = $true
             $btnBrowse.Enabled = $true
+            $btnCancel.Enabled = $false
             $txtPath.Enabled = $true
             Refresh-PathInfo
-            if ($s.Error) {
+            if ($s.Cancelled) {
+                $lblStatus.Text = 'Загрузка отменена. То, что скачалось в этой сессии, удалено.'
+                $bar.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
+                $bar.Value = 0
+            }
+            elseif ($s.Error) {
                 $lblStatus.Text = 'Ошибка'
                 $log.AppendText((Get-Date -Format 'HH:mm:ss') + '  ' + $s.Error + [Environment]::NewLine)
                 [System.Windows.Forms.MessageBox]::Show($s.Error, 'GAMMA Zone', 'OK', 'Error') | Out-Null
@@ -633,15 +728,25 @@ function Show-GammaZoneGui {
             $script:WantLaunch = $chkLaunch.Checked
             $logs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
             $sync = [hashtable]::Synchronized(@{
-                    Percent  = 1
-                    Status   = 'Подключаюсь к Яндекс Диску...'
-                    BarStyle = 'Marquee'
-                    Logs     = $logs
-                    Done     = $false
-                    Error    = $null
-                    Result   = $null
+                    Percent         = 1
+                    Status          = 'Подключаюсь к Яндекс Диску...'
+                    BarStyle        = 'Marquee'
+                    Logs            = $logs
+                    Done            = $false
+                    Error           = $null
+                    Result          = $null
+                    Cancel          = $false
+                    Cancelled       = $false
+                    CurlPid         = $null
+                    InstallPid      = $null
+                    ZipPath         = $null
+                    ZipExisted      = $false
+                    ZipStartLength  = 0L
+                    WorkDir         = $null
+                    CreatedWorkDir  = $false
                 })
             $script:InstallSync = $sync
+            $btnCancel.Enabled = $true
             [void]$logs.Add((Get-Date -Format 'HH:mm:ss') + '  Установка запущена в фоне, окно не должно зависать.')
             $progressTimer.Start()
 
@@ -667,7 +772,12 @@ function Show-GammaZoneGui {
                         }
                     }
                     catch {
-                        $GammaSync.Error = $_.Exception.Message
+                        if ($_.Exception.Message -eq 'GAMMA_CANCELLED' -or $GammaSync.Cancel) {
+                            $GammaSync.Cancelled = $true
+                        }
+                        else {
+                            $GammaSync.Error = $_.Exception.Message
+                        }
                     }
                     finally {
                         $GammaSync.Done = $true
@@ -675,6 +785,27 @@ function Show-GammaZoneGui {
                 }).AddArgument($scriptFile).AddArgument($dest).AddArgument($url).AddArgument($clean)
             $script:InstallPS = $worker
             $script:InstallHandle = $worker.BeginInvoke()
+        })
+
+    $btnCancel.Add_Click({
+            if (-not $script:InstallSync -or $script:InstallSync.Done) { return }
+            $script:InstallSync.Cancel = $true
+            $script:InstallSync.Status = 'Отмена, удаляю недокачанное...'
+            $pid1 = $script:InstallSync.CurlPid
+            $pid2 = $script:InstallSync.InstallPid
+            if ($pid1) { Stop-Process -Id $pid1 -Force -ErrorAction SilentlyContinue }
+            if ($pid2) { Stop-Process -Id $pid2 -Force -ErrorAction SilentlyContinue }
+            $btnCancel.Enabled = $false
+        })
+
+    $form.Add_FormClosing({
+            if ($script:InstallSync -and -not $script:InstallSync.Done) {
+                $script:InstallSync.Cancel = $true
+                $pid1 = $script:InstallSync.CurlPid
+                $pid2 = $script:InstallSync.InstallPid
+                if ($pid1) { Stop-Process -Id $pid1 -Force -ErrorAction SilentlyContinue }
+                if ($pid2) { Stop-Process -Id $pid2 -Force -ErrorAction SilentlyContinue }
+            }
         })
 
     $form.Add_Shown({ Refresh-PathInfo })
@@ -687,8 +818,18 @@ if ($Headless) {
         if ($global:GammaSync) { $global:GammaSync.Result = $result }
     }
     catch {
-        if ($global:GammaSync) { $global:GammaSync.Error = $_.Exception.Message }
-        throw
+        if ($_.Exception.Message -eq 'GAMMA_CANCELLED' -or ($global:GammaSync -and $global:GammaSync.Cancel)) {
+            Undo-SessionDownload
+            if ($global:GammaSync) {
+                $global:GammaSync.Cancelled = $true
+                $global:GammaSync.Status = 'Загрузка отменена'
+                [void]$global:GammaSync.Logs.Add((Get-Date -Format 'HH:mm:ss') + '  Отменено. Удалено то, что скачалось в этой сессии.')
+            }
+        }
+        else {
+            if ($global:GammaSync) { $global:GammaSync.Error = $_.Exception.Message }
+            throw
+        }
     }
     finally {
         if ($global:GammaSync) { $global:GammaSync.Done = $true }
