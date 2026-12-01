@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $Repo = 'DmitriiIsupov/StalkerGammaCoop'
 $Branch = 'main'
 $GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch/files"
-$GitHubZip = "https://github.com/$Repo/raw/$Branch/files/GAMMA-Zone-Update.zip"
+$GitHubZip = "https://raw.githubusercontent.com/$Repo/$Branch/files/GAMMA-Zone-Update.zip"
 $RepoRoot = if ((Split-Path -Leaf $PSScriptRoot) -eq 'files') { Split-Path $PSScriptRoot } else { $PSScriptRoot }
 $ConfigDir = Join-Path $env:LOCALAPPDATA 'GAMMAZone'
 $ConfigPath = Join-Path $ConfigDir 'gamepath.txt'
@@ -48,20 +48,23 @@ function Get-LocalVersion([string]$GameDir) {
 
 function Get-RemoteVersion {
     $bust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $urls = @(
-        "$GitHubRaw/VERSION?t=$bust",
-        "https://github.com/$Repo/raw/$Branch/files/VERSION?t=$bust"
-    )
     $headers = @{
-        'User-Agent'      = 'GAMMA-Zone-Launcher'
-        'Cache-Control'   = 'no-cache'
-        'Pragma'          = 'no-cache'
-        'If-None-Match'   = ''
+        'User-Agent'    = 'GAMMA-Zone-Launcher'
+        'Cache-Control' = 'no-cache'
+        'Pragma'        = 'no-cache'
     }
+    $attempts = @(
+        @{ Uri = "https://api.github.com/repos/$Repo/contents/files/VERSION?ref=$Branch"; Extra = @{ Accept = 'application/vnd.github.raw' } },
+        @{ Uri = "$GitHubRaw/VERSION?t=$bust"; Extra = @{} },
+        @{ Uri = "https://github.com/$Repo/raw/$Branch/files/VERSION?t=$bust"; Extra = @{} }
+    )
     $last = $null
-    foreach ($url in $urls) {
+    foreach ($attempt in $attempts) {
         try {
-            return (Invoke-WebRequest -Uri $url -UseBasicParsing -Headers $headers).Content.Trim()
+            $h = @{}
+            $headers.GetEnumerator() | ForEach-Object { $h[$_.Key] = $_.Value }
+            $attempt.Extra.GetEnumerator() | ForEach-Object { $h[$_.Key] = $_.Value }
+            return (Invoke-WebRequest -Uri $attempt.Uri -UseBasicParsing -Headers $h).Content.Trim()
         }
         catch {
             $last = $_
@@ -76,8 +79,14 @@ function Install-ZonePatch([string]$GameDir) {
     Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
     Expand-Archive -LiteralPath $tempZip -DestinationPath $GameDir -Force
     Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
-    $remote = Get-RemoteVersion
-    Set-Content -LiteralPath (Join-Path $GameDir 'VERSION') -Value $remote -Encoding ASCII
+    $fromZip = Join-Path $GameDir 'VERSION'
+    if (Test-Path -LiteralPath $fromZip -PathType Leaf) {
+        $remote = (Get-Content -LiteralPath $fromZip -Raw).Trim()
+    }
+    else {
+        $remote = Get-RemoteVersion
+        Set-Content -LiteralPath $fromZip -Value $remote -Encoding ASCII
+    }
 
     $filesDir = Join-Path $GameDir 'files'
     [void][IO.Directory]::CreateDirectory($filesDir)
