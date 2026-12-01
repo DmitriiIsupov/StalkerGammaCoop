@@ -1,6 +1,7 @@
 ﻿#Requires -Version 5.1
 param(
-    [string]$Destination
+    [string]$Destination,
+    [switch]$Console
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,10 +13,44 @@ $YandexPublicUrl = 'https://disk.yandex.ru/d/zY9iXrgvRHAsQA'
 $FullZipName = 'GAMMA-Zone-Full.zip'
 $GitHubRaw = "https://raw.githubusercontent.com/$Repo/$Branch"
 $GitHubZip = "https://github.com/$Repo/raw/$Branch/GAMMA-Zone-Update.zip"
+$RequiredGameBytes = [long]96636764160
 
-function Write-Step([string]$Message) {
-    Write-Host ''
-    Write-Host $Message -ForegroundColor Cyan
+function Update-Ui {
+    param(
+        [int]$Percent = -1,
+        [string]$Status,
+        [string]$Log,
+        [ValidateSet('Blocks', 'Marquee')]
+        [string]$BarStyle = 'Blocks'
+    )
+    if (-not $script:Ui) {
+        if ($Status) { Write-Host $Status }
+        if ($Log) { Write-Host $Log }
+        return
+    }
+    $ui = $script:Ui
+    $act = {
+        if ($BarStyle -eq 'Marquee') {
+            $ui.Bar.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
+        }
+        else {
+            $ui.Bar.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
+            if ($Percent -ge 0) { $ui.Bar.Value = [Math]::Min(100, [Math]::Max(0, $Percent)) }
+        }
+        if ($Status) { $ui.Status.Text = $Status }
+        if ($Log) {
+            $ui.Log.AppendText((Get-Date -Format 'HH:mm:ss') + '  ' + $Log + [Environment]::NewLine)
+            $ui.Log.SelectionStart = $ui.Log.Text.Length
+            $ui.Log.ScrollToCaret()
+        }
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    if ($ui.Form.InvokeRequired) {
+        [void]$ui.Form.Invoke($act)
+    }
+    else {
+        & $act
+    }
 }
 
 function Test-GameInstalled([string]$Path) {
@@ -39,14 +74,15 @@ function Get-YandexDownloadHref([string]$DiskPath) {
     return $dl.href
 }
 
-function Find-LocalFullZip([long]$ExpectedSize) {
+function Find-LocalFullZip([long]$ExpectedSize, [string]$ParentDir) {
     $candidates = @(
         (Join-Path $PSScriptRoot $FullZipName)
         (Join-Path $env:USERPROFILE "Downloads\$FullZipName")
+        (Join-Path $ParentDir $FullZipName)
     )
     foreach ($path in $candidates) {
         if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -eq $ExpectedSize) {
-            Write-Host "Нашёл готовый архив: $path"
+            Update-Ui -Log "Нашёл готовый архив: $path"
             return $path
         }
     }
@@ -57,46 +93,61 @@ function Invoke-ResumeDownload([string]$OutFile, [string]$DiskPath, [long]$Expec
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curl) { throw 'Не найден curl.exe. Нужна Windows 10 или 11.' }
 
-    $dir = Split-Path -Parent $OutFile
-    [void][IO.Directory]::CreateDirectory($dir)
-
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $OutFile))
     if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -eq $ExpectedSize) {
-        Write-Host 'Архив уже скачан полностью.'
+        Update-Ui -Percent 15 -Status 'Архив уже скачан' -Log 'Полный архив уже на диске.'
         return
     }
 
-    Write-Host "Скачиваю $FullZipName ($([math]::Round($ExpectedSize/1GB, 1)) ГБ). Можно закрыть окно и запустить установщик снова — загрузка продолжится."
+    $gb = [math]::Round($ExpectedSize / 1GB, 1)
+    Update-Ui -Percent 1 -Status "Загрузка $FullZipName ($gb ГБ)" -Log 'Можно закрыть установщик и запустить снова — загрузка продолжится.'
     $attempt = 0
     while ($true) {
         $attempt++
-        if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -eq $ExpectedSize) { return }
+        $have = 0L
+        if (Test-Path -LiteralPath $OutFile -PathType Leaf) { $have = (Get-Item -LiteralPath $OutFile).Length }
+        if ($have -eq $ExpectedSize) { return }
         if ($attempt -gt 30) { throw 'Не удалось докачать полный архив. Запустите установщик ещё раз.' }
 
         $href = Get-YandexDownloadHref $DiskPath
-        $args = @(
+        $argList = @(
             '-L', '--fail', '--http1.1', '-C', '-',
             '--retry', '5', '--retry-delay', '4',
             '--connect-timeout', '30',
             '-o', $OutFile,
             $href
         )
-        $proc = Start-Process -FilePath $curl.Source -ArgumentList $args -Wait -NoNewWindow -PassThru
-        if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -eq $ExpectedSize) { return }
+        $proc = Start-Process -FilePath $curl.Source -ArgumentList $argList -PassThru -WindowStyle Hidden
+        while (-not $proc.HasExited) {
+            Start-Sleep -Milliseconds 400
+            if (Test-Path -LiteralPath $OutFile -PathType Leaf) { $have = (Get-Item -LiteralPath $OutFile).Length }
+            $pct = 1 + [int](($have / $ExpectedSize) * 34)
+            $status = "Загрузка {0:N1} из {1:N1} ГБ" -f ($have / 1GB), ($ExpectedSize / 1GB)
+            Update-Ui -Percent $pct -Status $status
+        }
+        if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -eq $ExpectedSize) {
+            Update-Ui -Percent 35 -Status 'Архив скачан' -Log 'Полный архив загружен.'
+            return
+        }
         if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 33 -or $proc.ExitCode -eq 18) {
-            Start-Sleep -Seconds 3
+            Start-Sleep -Seconds 2
             continue
         }
-        Write-Host "Пауза, повтор с новой ссылкой Яндекса (код curl $($proc.ExitCode))..." -ForegroundColor Yellow
-        Start-Sleep -Seconds 5
+        Update-Ui -Log "Повтор загрузки, код curl $($proc.ExitCode)"
+        Start-Sleep -Seconds 4
     }
 }
 
 function Expand-FullZip([string]$ZipPath, [string]$TargetDir) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [void][IO.Directory]::CreateDirectory($TargetDir)
-    Write-Host "Распаковываю комплект в $TargetDir"
+    Update-Ui -Percent 36 -Status 'Распаковка комплекта' -Log "Распаковываю в $TargetDir"
     $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
     try {
+        $total = 0L
+        foreach ($e in $zip.Entries) { $total += $e.Length }
+        if ($total -lt 1) { $total = 1 }
+        $done = 0L
         foreach ($entry in $zip.Entries) {
             $relative = $entry.FullName -replace '/', '\'
             if ([string]::IsNullOrWhiteSpace($relative)) { continue }
@@ -107,10 +158,14 @@ function Expand-FullZip([string]$ZipPath, [string]$TargetDir) {
             }
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
             if ((Test-Path -LiteralPath $dest -PathType Leaf) -and (Get-Item -LiteralPath $dest).Length -eq $entry.Length) {
+                $done += $entry.Length
                 continue
             }
-            Write-Host "  $($entry.FullName)"
+            Update-Ui -Status "Распаковка $($entry.Name)" -Log $entry.FullName
             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+            $done += $entry.Length
+            $pct = 36 + [int](($done / $total) * 24)
+            Update-Ui -Percent $pct -Status "Распаковка $($entry.Name)"
         }
     }
     finally {
@@ -119,9 +174,8 @@ function Expand-FullZip([string]$ZipPath, [string]$TargetDir) {
 }
 
 function Install-LatestPatch([string]$GameDir) {
-    Write-Step 'Ставлю свежий патч с GitHub...'
-    $versionUrl = "$GitHubRaw/VERSION"
-    $remoteVersion = (Invoke-WebRequest -Uri $versionUrl -UseBasicParsing).Content.Trim()
+    Update-Ui -Percent 92 -Status 'Патч с GitHub' -Log 'Скачиваю GAMMA-Zone-Update.zip'
+    $remoteVersion = (Invoke-WebRequest -Uri "$GitHubRaw/VERSION" -UseBasicParsing).Content.Trim()
     $tempZip = Join-Path $env:TEMP 'GAMMA-Zone-Update.zip'
     Invoke-WebRequest -Uri $GitHubZip -OutFile $tempZip -UseBasicParsing
     Expand-Archive -LiteralPath $tempZip -DestinationPath $GameDir -Force
@@ -141,75 +195,75 @@ function Install-LatestPatch([string]$GameDir) {
             }
         }
     }
-    Write-Host "Патч $remoteVersion установлен."
+    $exeSrc = Join-Path $PSScriptRoot 'GAMMA-Zone-Setup.exe'
+    if (Test-Path -LiteralPath $exeSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $GameDir 'GAMMA-Zone-Setup.exe') -Force
+    }
+    Update-Ui -Percent 98 -Status "Патч $remoteVersion" -Log "Установлен патч $remoteVersion"
 }
 
-try {
+function Invoke-GammaZoneInstall {
+    param(
+        [string]$Destination,
+        [bool]$RemoveArchives
+    )
+
     if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Version.Major -lt 10) {
         throw 'Нужна 64-битная Windows 10 или 11.'
     }
 
-    $default = 'C:\Games\GAMMAZone'
-    Write-Host 'S.T.A.L.K.E.R. GAMMA Zone — установка и обновление'
-    Write-Host 'Полный архив качается с Яндекс Диска, патч — с GitHub.'
-    if ([string]::IsNullOrWhiteSpace($Destination)) {
-        $Destination = Read-Host "Куда установить игру? Enter — $default"
-        if ([string]::IsNullOrWhiteSpace($Destination)) { $Destination = $default }
-    }
     $Destination = [IO.Path]::GetFullPath($Destination.Trim().Trim('"')).TrimEnd([char]92)
     if ($Destination -notmatch '^[A-Za-z]:\\[A-Za-z0-9_.-]+(?:\\[A-Za-z0-9_.-]+)*$') {
-        throw 'Для MO2 укажите короткий путь латиницей без пробелов, например C:\Games\GAMMAZone.'
+        throw 'Для MO2 нужен короткий путь латиницей без пробелов, например C:\Games\GAMMAZone.'
     }
 
     if (Test-GameInstalled $Destination) {
-        Write-Host "Игра уже есть: $Destination"
-        Write-Host 'Закройте игру, если она запущена.'
-        Start-Sleep -Seconds 2
+        Update-Ui -Percent 10 -Status 'Игра уже установлена' -Log "Найдена установка: $Destination"
         Install-LatestPatch $Destination
-        Write-Host ''
-        Write-Host "Готово. Запуск: $Destination\Play-GAMMA-Zone.cmd" -ForegroundColor Green
-        exit 0
+        Update-Ui -Percent 100 -Status 'Готово' -Log "Запуск: $Destination\Play-GAMMA-Zone.cmd"
+        return @{ Path = $Destination; UpdatedOnly = $true }
     }
 
-    Write-Step 'Спрашиваю Яндекс Диск...'
+    Update-Ui -Percent 1 -Status 'Связь с Яндекс Диском' -Log 'Получаю данные полного архива'
     $remote = Get-YandexFullFile
     $expectedSize = [long]$remote.size
     $diskPath = $remote.path
-    $needGb = [math]::Ceiling(($expectedSize + [long]96636764160) / 1GB)
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Destination))
     if (-not $drive.IsReady) { throw "Диск $([IO.Path]::GetPathRoot($Destination)) недоступен." }
-    if ($drive.AvailableFreeSpace -lt ($expectedSize + 10GB) -and -not (Find-LocalFullZip $expectedSize)) {
-        Write-Warning "На диске мало места. Для полной установки нужно около $needGb ГБ (архив + игра). Продолжаю, но установка может остановиться."
-    }
 
     $parent = Split-Path -Parent $Destination
     [void][IO.Directory]::CreateDirectory($parent)
     $workDir = Join-Path $parent 'GAMMA-Zone-Full'
-    $zipPath = Find-LocalFullZip $expectedSize
+    $zipPath = Find-LocalFullZip $expectedSize $parent
     if (-not $zipPath) {
         $zipPath = Join-Path $parent $FullZipName
-        Write-Step 'Загружаю полный архив...'
         Invoke-ResumeDownload -OutFile $zipPath -DiskPath $diskPath -ExpectedSize $expectedSize
+    }
+    else {
+        Update-Ui -Percent 35 -Status 'Архив найден локально'
     }
 
     $bundleScript = Join-Path $workDir 'Data\Install-Game.ps1'
     $base7z = Join-Path $workDir 'Data\GAMMA-Base.7z'
     if (-not ((Test-Path -LiteralPath $bundleScript) -and (Test-Path -LiteralPath $base7z))) {
-        Write-Step 'Распаковываю установочный комплект...'
         Expand-FullZip -ZipPath $zipPath -TargetDir $workDir
     }
 
     if (-not (Test-Path -LiteralPath $bundleScript)) {
-        throw 'После распаковки не найден Data\Install-Game.ps1. Архив повреждён или это не GAMMA-Zone-Full.zip.'
+        throw 'После распаковки не найден Data\Install-Game.ps1. Архив повреждён.'
     }
 
-    Write-Step 'Запускаю штатный установщик игры...'
+    Update-Ui -Percent 62 -BarStyle Marquee -Status 'Установка игры' -Log 'Штатный установщик распаковывает GAMMA. На HDD это может занять много времени.'
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $install = Start-Process -FilePath $ps -ArgumentList @(
         '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
         '-File', $bundleScript,
         '-Destination', $Destination
-    ) -Wait -PassThru -NoNewWindow
+    ) -PassThru -WindowStyle Hidden
+    while (-not $install.HasExited) {
+        Start-Sleep -Milliseconds 400
+        Update-Ui -BarStyle Marquee -Status 'Установка игры (распаковка GAMMA)'
+    }
     if ($install.ExitCode -ne 0) {
         throw "Штатный установщик завершился с кодом $($install.ExitCode)."
     }
@@ -219,27 +273,241 @@ try {
 
     Install-LatestPatch $Destination
 
-    Write-Host ''
-    $cleanup = Read-Host 'Удалить скачанный zip и распакованный комплект, чтобы освободить место? (Y/n)'
-    if ($cleanup -notmatch '^[Nn]') {
-        if (Test-Path -LiteralPath $zipPath) {
-            if ((Split-Path -Parent $zipPath) -eq $parent -or $zipPath -like '*\GAMMA-Zone-SetupFiles\*') {
-                Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-            }
+    if ($RemoveArchives) {
+        Update-Ui -Status 'Очистка' -Log 'Удаляю временные файлы установки'
+        if ((Test-Path -LiteralPath $zipPath) -and ((Split-Path -Parent $zipPath) -eq $parent)) {
+            Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
         }
         if ((Test-Path -LiteralPath $workDir) -and $workDir -ne $Destination) {
             Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
+    Update-Ui -Percent 100 -BarStyle Blocks -Status 'Готово' -Log "Запуск: $Destination\Play-GAMMA-Zone.cmd"
+    return @{ Path = $Destination; UpdatedOnly = $false }
+}
+
+function Show-GammaZoneGui {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'GAMMA Zone — установщик'
+    $form.Size = New-Object System.Drawing.Size(640, 560)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.BackColor = [System.Drawing.Color]::FromArgb(28, 30, 26)
+    $form.ForeColor = [System.Drawing.Color]::FromArgb(232, 228, 214)
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    $header = New-Object System.Windows.Forms.Panel
+    $header.Location = New-Object System.Drawing.Point(0, 0)
+    $header.Size = New-Object System.Drawing.Size(640, 78)
+    $header.BackColor = [System.Drawing.Color]::FromArgb(46, 52, 36)
+
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'S.T.A.L.K.E.R. GAMMA Zone'
+    $title.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 16)
+    $title.ForeColor = [System.Drawing.Color]::FromArgb(214, 186, 92)
+    $title.Location = New-Object System.Drawing.Point(20, 12)
+    $title.AutoSize = $true
+
+    $subtitle = New-Object System.Windows.Forms.Label
+    $subtitle.Text = 'Полный архив с Яндекс Диска, обновления с GitHub'
+    $subtitle.Location = New-Object System.Drawing.Point(22, 46)
+    $subtitle.AutoSize = $true
+    $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(196, 196, 180)
+
+    $lblPath = New-Object System.Windows.Forms.Label
+    $lblPath.Text = 'Папка установки (латиница, без пробелов):'
+    $lblPath.Location = New-Object System.Drawing.Point(22, 96)
+    $lblPath.AutoSize = $true
+
+    $txtPath = New-Object System.Windows.Forms.TextBox
+    $txtPath.Location = New-Object System.Drawing.Point(24, 118)
+    $txtPath.Size = New-Object System.Drawing.Size(470, 26)
+    $txtPath.Text = $(if ($Destination) { $Destination } else { 'C:\Games\GAMMAZone' })
+    $txtPath.BackColor = [System.Drawing.Color]::FromArgb(18, 18, 16)
+    $txtPath.ForeColor = [System.Drawing.Color]::FromArgb(232, 228, 214)
+    $txtPath.BorderStyle = 'FixedSingle'
+
+    $btnBrowse = New-Object System.Windows.Forms.Button
+    $btnBrowse.Text = 'Обзор...'
+    $btnBrowse.Location = New-Object System.Drawing.Point(504, 116)
+    $btnBrowse.Size = New-Object System.Drawing.Size(100, 28)
+    $btnBrowse.FlatStyle = 'Flat'
+    $btnBrowse.BackColor = [System.Drawing.Color]::FromArgb(62, 68, 48)
+    $btnBrowse.ForeColor = $form.ForeColor
+
+    $lblSpace = New-Object System.Windows.Forms.Label
+    $lblSpace.Location = New-Object System.Drawing.Point(24, 150)
+    $lblSpace.Size = New-Object System.Drawing.Size(580, 20)
+    $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
+
+    $chkClean = New-Object System.Windows.Forms.CheckBox
+    $chkClean.Text = 'Удалить скачанный архив после установки'
+    $chkClean.Location = New-Object System.Drawing.Point(24, 176)
+    $chkClean.Size = New-Object System.Drawing.Size(400, 22)
+    $chkClean.Checked = $true
+    $chkClean.ForeColor = $form.ForeColor
+
+    $chkLaunch = New-Object System.Windows.Forms.CheckBox
+    $chkLaunch.Text = 'Запустить игру, когда всё будет готово'
+    $chkLaunch.Location = New-Object System.Drawing.Point(24, 200)
+    $chkLaunch.Size = New-Object System.Drawing.Size(400, 22)
+    $chkLaunch.Checked = $false
+    $chkLaunch.ForeColor = $form.ForeColor
+
+    $bar = New-Object System.Windows.Forms.ProgressBar
+    $bar.Location = New-Object System.Drawing.Point(24, 232)
+    $bar.Size = New-Object System.Drawing.Size(580, 22)
+    $bar.Minimum = 0
+    $bar.Maximum = 100
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = 'Укажите папку и нажмите «Установить»'
+    $lblStatus.Location = New-Object System.Drawing.Point(24, 260)
+    $lblStatus.Size = New-Object System.Drawing.Size(580, 20)
+
+    $log = New-Object System.Windows.Forms.TextBox
+    $log.Multiline = $true
+    $log.ReadOnly = $true
+    $log.ScrollBars = 'Vertical'
+    $log.Location = New-Object System.Drawing.Point(24, 286)
+    $log.Size = New-Object System.Drawing.Size(580, 160)
+    $log.BackColor = [System.Drawing.Color]::FromArgb(14, 14, 12)
+    $log.ForeColor = [System.Drawing.Color]::FromArgb(196, 210, 164)
+    $log.BorderStyle = 'FixedSingle'
+    $log.Font = New-Object System.Drawing.Font('Consolas', 8.5)
+
+    $btnInstall = New-Object System.Windows.Forms.Button
+    $btnInstall.Text = 'Установить'
+    $btnInstall.Location = New-Object System.Drawing.Point(314, 462)
+    $btnInstall.Size = New-Object System.Drawing.Size(140, 36)
+    $btnInstall.FlatStyle = 'Flat'
+    $btnInstall.BackColor = [System.Drawing.Color]::FromArgb(214, 186, 92)
+    $btnInstall.ForeColor = [System.Drawing.Color]::FromArgb(28, 30, 26)
+    $btnInstall.Font = New-Object System.Drawing.Font('Segoe UI Semibold', 10)
+
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = 'Закрыть'
+    $btnClose.Location = New-Object System.Drawing.Point(464, 462)
+    $btnClose.Size = New-Object System.Drawing.Size(140, 36)
+    $btnClose.FlatStyle = 'Flat'
+    $btnClose.BackColor = [System.Drawing.Color]::FromArgb(62, 68, 48)
+    $btnClose.ForeColor = $form.ForeColor
+    $form.CancelButton = $btnClose
+
+    $header.Controls.AddRange(@($title, $subtitle))
+    $form.Controls.AddRange(@($header, $lblPath, $txtPath, $btnBrowse, $lblSpace, $chkClean, $chkLaunch, $bar, $lblStatus, $log, $btnInstall, $btnClose))
+
+    $script:Ui = @{
+        Form   = $form
+        Bar    = $bar
+        Status = $lblStatus
+        Log    = $log
+    }
+
+    function Refresh-PathInfo {
+        $p = $txtPath.Text.Trim().Trim('"')
+        if ($p -notmatch '^[A-Za-z]:\\') {
+            $lblSpace.Text = 'Укажите путь вида C:\Games\GAMMAZone'
+            $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(220, 140, 90)
+            $btnInstall.Text = 'Установить'
+            return
+        }
+        if ($p -notmatch '^[A-Za-z]:\\[A-Za-z0-9_.-]+(?:\\[A-Za-z0-9_.-]+)*$') {
+            $lblSpace.Text = 'Путь должен быть латиницей, без пробелов и кириллицы'
+            $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(220, 140, 90)
+            return
+        }
+        try {
+            $root = [IO.Path]::GetPathRoot($p)
+            $drive = [IO.DriveInfo]::new($root)
+            $free = [math]::Round($drive.AvailableFreeSpace / 1GB, 1)
+            if (Test-GameInstalled $p) {
+                $lblSpace.Text = "Игра уже найдена. Свободно на ${root}: $free ГБ. Будет установлено только обновление."
+                $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
+                $btnInstall.Text = 'Обновить'
+            }
+            else {
+                $lblSpace.Text = "Свободно на ${root}: $free ГБ. Для полной установки желательно 90+ ГБ."
+                $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(168, 196, 140)
+                $btnInstall.Text = 'Установить'
+            }
+        }
+        catch {
+            $lblSpace.Text = 'Не удалось прочитать диск'
+            $lblSpace.ForeColor = [System.Drawing.Color]::FromArgb(220, 140, 90)
+        }
+    }
+
+    $txtPath.Add_TextChanged({ Refresh-PathInfo })
+    $btnBrowse.Add_Click({
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = 'Папка, в которой появится GAMMAZone'
+            if ($dlg.ShowDialog() -eq 'OK') {
+                $chosen = $dlg.SelectedPath
+                if ([IO.Path]::GetFileName($chosen) -ne 'GAMMAZone') {
+                    $chosen = Join-Path $chosen 'GAMMAZone'
+                }
+                $txtPath.Text = $chosen
+            }
+        })
+    $btnClose.Add_Click({ $form.Close() })
+    $btnInstall.Add_Click({
+            try {
+                $btnInstall.Enabled = $false
+                $btnBrowse.Enabled = $false
+                $txtPath.Enabled = $false
+                $result = Invoke-GammaZoneInstall -Destination $txtPath.Text -RemoveArchives $chkClean.Checked
+                $msg = if ($result.UpdatedOnly) { 'Патч установлен.' } else { 'Установка завершена.' }
+                [System.Windows.Forms.MessageBox]::Show("$msg`n$($result.Path)\Play-GAMMA-Zone.cmd", 'GAMMA Zone', 'OK', 'Information') | Out-Null
+                if ($chkLaunch.Checked) {
+                    Start-Process -FilePath (Join-Path $result.Path 'Play-GAMMA-Zone.cmd')
+                }
+            }
+            catch {
+                Update-Ui -BarStyle Blocks -Status 'Ошибка' -Log $_.Exception.Message
+                [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'GAMMA Zone', 'OK', 'Error') | Out-Null
+            }
+            finally {
+                $btnInstall.Enabled = $true
+                $btnBrowse.Enabled = $true
+                $txtPath.Enabled = $true
+                Refresh-PathInfo
+            }
+        })
+
+    $form.Add_Shown({ Refresh-PathInfo })
+    [void]$form.ShowDialog()
+}
+
+if (-not $Console) {
+    $sta = [System.Threading.Thread]::CurrentThread.GetApartmentState()
+    if ($sta -ne 'STA') {
+        $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $args = @('-STA', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+        if ($Destination) { $args += @('-Destination', $Destination) }
+        $p = Start-Process -FilePath $ps -ArgumentList $args -Wait -PassThru
+        exit $p.ExitCode
+    }
+    Show-GammaZoneGui
+    exit 0
+}
+
+try {
+    if ([string]::IsNullOrWhiteSpace($Destination)) {
+        $Destination = Read-Host 'Куда установить игру? Enter — C:\Games\GAMMAZone'
+        if ([string]::IsNullOrWhiteSpace($Destination)) { $Destination = 'C:\Games\GAMMAZone' }
+    }
+    $result = Invoke-GammaZoneInstall -Destination $Destination -RemoveArchives $true
     Write-Host ''
-    Write-Host "Готово. Запуск: $Destination\Play-GAMMA-Zone.cmd" -ForegroundColor Green
-    Write-Host 'Позже для патча запускайте Update-GAMMA-Zone.cmd в папке игры.'
+    Write-Host "Готово. $($result.Path)\Play-GAMMA-Zone.cmd" -ForegroundColor Green
 }
 catch {
-    Write-Host ''
     Write-Host $_.Exception.Message -ForegroundColor Red
-    Write-Host "Полный архив: $YandexPublicUrl"
-    Write-Host "Репозиторий:  https://github.com/$Repo"
     exit 1
 }
