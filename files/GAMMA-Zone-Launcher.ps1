@@ -47,15 +47,21 @@ function Get-LocalVersion([string]$GameDir) {
 }
 
 function Get-RemoteVersion {
+    $bust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $urls = @(
-        "$GitHubRaw/VERSION",
-        "https://github.com/$Repo/raw/$Branch/files/VERSION",
-        "https://cdn.jsdelivr.net/gh/$Repo@$Branch/files/VERSION"
+        "$GitHubRaw/VERSION?t=$bust",
+        "https://github.com/$Repo/raw/$Branch/files/VERSION?t=$bust"
     )
+    $headers = @{
+        'User-Agent'      = 'GAMMA-Zone-Launcher'
+        'Cache-Control'   = 'no-cache'
+        'Pragma'          = 'no-cache'
+        'If-None-Match'   = ''
+    }
     $last = $null
     foreach ($url in $urls) {
         try {
-            return (Invoke-WebRequest -Uri $url -UseBasicParsing -Headers @{ 'User-Agent' = 'GAMMA-Zone-Launcher' }).Content.Trim()
+            return (Invoke-WebRequest -Uri $url -UseBasicParsing -Headers $headers).Content.Trim()
         }
         catch {
             $last = $_
@@ -66,7 +72,8 @@ function Get-RemoteVersion {
 
 function Install-ZonePatch([string]$GameDir) {
     $tempZip = Join-Path $env:TEMP 'GAMMA-Zone-Update.zip'
-    Invoke-WebRequest -Uri $GitHubZip -OutFile $tempZip -UseBasicParsing
+    $zipUrl = "$GitHubZip" + '?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing -Headers @{ 'Cache-Control' = 'no-cache'; 'Pragma' = 'no-cache' }
     Expand-Archive -LiteralPath $tempZip -DestinationPath $GameDir -Force
     Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
     $remote = Get-RemoteVersion
@@ -266,7 +273,11 @@ function Show-Launcher {
             $state.Remote = Get-RemoteVersion
             $state.Local = Get-LocalVersion $state.GameDir
             $lblVer.Text = "Установлено: $($state.Local)    GitHub: $($state.Remote)"
-            $state.UpdateAvailable = ($state.Local -ne $state.Remote)
+            $localN = 0
+            $remoteN = 0
+            [void][int]::TryParse($state.Local, [ref]$localN)
+            [void][int]::TryParse($state.Remote, [ref]$remoteN)
+            $state.UpdateAvailable = ($remoteN -gt $localN) -or ($state.Local -ne $state.Remote -and $remoteN -eq 0)
             if ($state.UpdateAvailable) {
                 $btnUpdate.Enabled = $true
                 Set-Status "Доступен патч $($state.Remote). Нажмите «Обновить» или «Играть»." 40
